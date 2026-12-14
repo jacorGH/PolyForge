@@ -1,0 +1,64 @@
+# Fetch offline libraries
+# Copies three.js into js/vendor so PolyForge works with no internet (and the
+# installed home-screen app keeps working offline). It runs by itself the first
+# time this file is pushed, and you can run it again any time from the repo's
+# Actions tab: "Fetch offline libraries" -> "Run workflow".
+name: Fetch offline libraries
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/offline-libs.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download three.js r160 from npm
+        run: |
+          set -e
+          mkdir -p /tmp/pkgs && cd /tmp/pkgs
+          npm pack three@0.160.0 > /dev/null
+          mkdir three
+          tar xzf three-0.160.0.tgz -C three --strip-components=1
+
+          cd "$GITHUB_WORKSPACE"
+          V=js/vendor
+          rm -rf "$V/three"
+          mkdir -p "$V/three/addons"
+          cp /tmp/pkgs/three/build/three.module.js "$V/three/"
+          cp /tmp/pkgs/three/LICENSE "$V/three/LICENSE.txt"
+          for f in \
+            loaders/GLTFLoader.js loaders/FBXLoader.js loaders/OBJLoader.js \
+            exporters/GLTFExporter.js \
+            utils/BufferGeometryUtils.js utils/SkeletonUtils.js utils/TextureUtils.js \
+            curves/NURBSCurve.js curves/NURBSUtils.js \
+            libs/fflate.module.js libs/meshopt_decoder.module.js \
+            controls/OrbitControls.js
+          do
+            if [ -f "/tmp/pkgs/three/examples/jsm/$f" ]; then
+              mkdir -p "$V/three/addons/$(dirname "$f")"
+              cp "/tmp/pkgs/three/examples/jsm/$f" "$V/three/addons/$f"
+            else
+              echo "Not in this version (skipped): $f"
+            fi
+          done
+          ls -R "$V" | head -40
+
+      - name: Commit the files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add js/vendor
+          if git diff --cached --quiet; then
+            echo "Libraries already up to date."
+          else
+            git commit -m "Bundle three.js r160 for offline use"
+            git push
+          fi

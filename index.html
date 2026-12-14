@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#2b313d">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="PolyForge">
+  <meta name="description" content="PolyForge: reduce, paint, auto-rig and animate 3D models for games, right on your phone.">
+  <title>PolyForge</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/favicon-64.png">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="stylesheet" href="css/polyforge.css">
+</head>
+<body>
+  <div id="stage"><canvas id="view"></canvas>
+    <div id="hud"><span id="stat">Open a model to start.</span></div>
+    <div id="playbar" class="hidden"><button id="pb-stop">■</button><span id="pb-name"></span></div>
+    <div id="paintbar" class="hidden"><span id="pbar-sw" class="sw"></span><span id="pbar-t"></span><button id="pbar-undo" class="sm">UNDO</button><button id="pbar-done" class="sm primary">DONE</button></div>
+    <div id="rigbar" class="hidden"><span>Drag the dots onto the joints</span><button id="rb-cancel" class="sm">CANCEL</button><button id="rb-rig" class="sm primary">RIG IT</button></div>
+  </div>
+
+  <div id="panel">
+    <div class="brand"><b>POLYFORGE</b><a id="back" class="hidden" href="#">back</a></div>
+
+    <section>
+      <h3>1 · Open</h3>
+      <label class="row">For <select id="o-profile"></select> <button id="b-profile" class="sm">EDIT</button></label>
+      <div id="profile-edit" class="hidden">
+        <p class="hint">A profile tells PolyForge what a game wants: its clip names (each with the kinds of clip it matches: idle, walk, run, jump, fall, land, fly, ski, back, strafe, crouch, attack, shoot, throw, interact, hit, death, victory, climb, swim), heights in metres, triangle targets, classes, and the setup entry style ("generic" or "spires"). Edit the text, then SAVE. Built-in profiles are saved as your own copy.</p>
+        <textarea id="profile-json" rows="16" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+        <div class="row"><button id="pe-save" class="primary">SAVE</button><button id="pe-new">NEW</button><button id="pe-delete">DELETE</button><button id="pe-close">CLOSE</button></div>
+      </div>
+      <div class="row"><button id="b-open" class="primary">OPEN MODEL</button></div>
+      <p class="hint">GLB, glTF (single file), FBX or OBJ: a Meshy download works as it is, texture included. Nothing is uploaded; it all happens on this phone.</p>
+      <input id="f-model" type="file" accept=".glb,.gltf,.fbx,.obj" hidden>
+      <input id="f-anim" type="file" accept=".glb,.gltf,.fbx" hidden>
+      <input id="f-tpl" type="file" accept=".glb,.gltf,.fbx" hidden>
+    </section>
+
+    <section id="s-look" class="off">
+      <h3>2 · Look and size</h3>
+      <label class="row"><input id="o-toon" type="checkbox" checked> Show in a toon look (cel shading and ink outlines)</label>
+      <label class="row">Kind <select id="o-kind">
+        <option value="character">Character</option>
+        <option value="weapon">Weapon</option>
+        <option value="prop">Prop</option>
+      </select></label>
+      <label class="row">Height <input id="o-height" type="number" min="0.1" max="50" step="0.05" value="1.85"> m</label>
+      <label class="row">Model faces <select id="o-facing">
+        <option value="+z">+Z (most glTF / Meshy / Blockbench)</option>
+        <option value="-z">−Z</option>
+        <option value="+x">+X</option>
+        <option value="-x">−X</option>
+      </select></label>
+      <p class="hint">The cyan arrow shows forward (−Z, the way most three.js games face). Turn "Model faces" until the model looks along it (auto-rig uses this too).</p>
+      <div id="classes" class="row chips"></div>
+      <p class="hint" id="classes-hint">Which classes use this character (none = all).</p>
+    </section>
+
+    <section id="s-simp" class="off">
+      <h3>3 · Fewer triangles</h3>
+      <p class="hint" id="simp-hint">AI models come out with 100k+ triangles; a phone game wants a few thousand. The buttons use this profile's targets. Do this first: before painting and rigging.</p>
+      <div class="row chips" id="simp-presets"></div>
+      <label class="row">Keep <input id="o-simp" type="number" min="100" max="500000" step="100" value="8000"> triangles</label>
+      <button id="b-simp" class="primary">REDUCE</button>
+    </section>
+
+    <section id="s-paint" class="off">
+      <h3>4 · Paint parts</h3>
+      <div class="row">
+        <button id="b-paint" class="primary">START PAINTING</button>
+        <button id="b-undo" disabled>UNDO</button>
+      </div>
+      <p class="hint">While painting, <b>one finger paints</b> and <b>two fingers turn and zoom</b> (with a mouse: left paints, right turns). Paint the whole model a base colour first with PAINT ALL, then pick out the plates and visor. Optional for textured models.</p>
+      <div id="tools" class="row chips"></div>
+      <label class="row" id="r-brush">Brush size <input id="o-brush" type="range" min="1" max="40" value="6"> <span id="o-brush-v">6%</span></label>
+      <label class="row" id="r-edge">Stop at bends over <input id="o-edge" type="range" min="5" max="90" value="30"> <span id="o-edge-v">30°</span></label>
+      <div id="swatches" class="row chips"></div>
+      <div id="slot-edit" class="item"></div>
+      <div class="row">
+        <button id="b-addcol">+ COLOUR</button>
+        <button id="b-fillall">PAINT ALL</button>
+        <button id="b-clearpaint">CLEAR PAINT</button>
+      </div>
+    </section>
+
+    <section id="s-rig" class="off">
+      <h3>5 · Auto-rig</h3>
+      <p class="hint">Gives a character with no skeleton the skeleton of a rigged file, so that file's animations play on it. Use the <b>Quaternius Universal Animation Library</b> GLB (any of its packs: they share one skeleton).</p>
+      <div class="row"><button id="b-tpl">CHOOSE RIG FILE</button></div>
+      <p class="hint" id="rig-tpl"></p>
+      <div class="row">
+        <button id="b-markers">PLACE MARKERS</button>
+        <button id="b-resetm" disabled>RESET</button>
+        <button id="b-rigit" class="primary" disabled>RIG IT</button>
+      </div>
+      <label class="row"><input id="o-mirror" type="checkbox" checked> Mirror left and right</label>
+      <p class="hint">The view turns to face the model. Check each dot sits in the middle of its joint (neck, hips, shoulders, elbows, wrists, knees), drag any that don't, then RIG IT. Two fingers zoom and move the view.</p>
+      <p class="hint" id="rig-state"></p>
+    </section>
+
+    <section id="s-clips" class="off">
+      <h3>6 · Animations</h3>
+      <div class="row">
+        <button id="b-anim" disabled>ADD ANIMATIONS</button>
+        <button id="b-tplclips" disabled>ADD FROM RIG</button>
+      </div>
+      <label class="row"><input id="o-inplace" type="checkbox" checked> Keep in place (the game moves the character)</label>
+      <p class="hint">Tap ▶ to preview. Give each clip the profile's name for it (idle, run…); exported clips take that name. Clips without one keep their own name. Files with a different skeleton (Mixamo…) are retargeted.</p>
+      <div id="retarget" class="hint"></div>
+      <div id="clips" class="list"></div>
+    </section>
+
+    <section id="s-mats" class="off">
+      <h3>7 · Colour roles</h3>
+      <p class="hint"><b>Team</b> parts are the ones a game can recolour per team or player (their material names start with team_). <b>Glow</b> parts are bright and unlit (visors, energy; glow_). The rest is shaded normally.</p>
+      <div id="mats" class="list"></div>
+    </section>
+
+    <section id="s-export" class="off">
+      <h3>8 · Export</h3>
+      <label class="row">File name <input id="o-name" type="text" value="trooper" maxlength="40"></label>
+      <label class="row">Texture size <select id="o-texsize">
+        <option value="512">512 (smallest)</option>
+        <option value="1024" selected>1024 (recommended)</option>
+        <option value="2048">2048</option>
+        <option value="0">Keep</option>
+      </select></label>
+      <label class="row"><input id="o-texlean" type="checkbox" checked> Colour texture only (the toon look ignores normal and roughness maps)</label>
+      <div class="row">
+        <button id="b-export" class="primary">EXPORT GLB</button>
+        <button id="b-manifest">COPY SETUP ENTRY</button>
+      </div>
+      <p class="hint" id="manifest-hint"></p>
+      <pre id="manifest-out"></pre>
+      <div class="row"><button id="b-obj">EXPORT OBJ + MTL</button></div>
+      <p class="hint"><b>OBJ + MTL</b> is for other apps such as Blockbench: in Blockbench start a <b>Generic Model</b>, then File → Import → OBJ. Each painted colour comes in as its own piece. OBJ has no skeleton or animations, so for the game use the GLB.</p>
+    </section>
+    <div id="log"></div>
+  </div>
+
+  <div id="toast"></div>
+  <script src="js/boot.js" data-entry="js/app.js"></script>
+</body>
+</html>
