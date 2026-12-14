@@ -2,15 +2,16 @@
 // app). Files are served from the cache straight away and refreshed in the
 // background, so a new version shows up on the next visit.
 // Copyright (c) 2026 Jacob Cooper. All rights reserved.
-const CACHE = 'polyforge-v1';
+const CACHE = 'polyforge-v2';
 const CORE = [
   './', 'index.html', 'manifest.webmanifest', 'css/polyforge.css',
   'js/boot.js', 'js/app.js', 'js/profiles.js', 'js/prepare.js', 'js/toon.js', 'js/retarget.js',
   'js/decimate.js', 'js/autorig.js', 'js/rigui.js', 'js/paint.js', 'js/objexport.js',
+  'js/weightsui.js', 'js/remesh.js', 'js/sources.js',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/favicon-64.png',
 ];
 const VENDOR = [
-  'three.module.js', 'addons/loaders/GLTFLoader.js', 'addons/loaders/FBXLoader.js', 'addons/loaders/OBJLoader.js',
+  'three.module.js', 'addons/loaders/GLTFLoader.js', 'addons/loaders/FBXLoader.js', 'addons/loaders/OBJLoader.js', 'addons/loaders/BVHLoader.js',
   'addons/exporters/GLTFExporter.js', 'addons/utils/BufferGeometryUtils.js', 'addons/utils/SkeletonUtils.js',
   'addons/utils/TextureUtils.js', 'addons/curves/NURBSCurve.js', 'addons/curves/NURBSUtils.js',
   'addons/libs/fflate.module.js', 'addons/libs/meshopt_decoder.module.js', 'addons/controls/OrbitControls.js',

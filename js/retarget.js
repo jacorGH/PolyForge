@@ -87,10 +87,28 @@ export function autoMap(dstBones, srcBones) {
 
 // Bake a source clip onto the target skeleton. Both roots should be standing in
 // their rest pose (no animation playing) when this is called.
-export function retargetClip(srcRoot, clip, dstRoot, { pairs = null, fps = 30, name = null } = {}) {
+// Which way a skeleton faces (yaw, radians; 0 = +Z), from its left/right limbs.
+export function facingYaw(root) {
+  root.updateMatrixWorld(true);
+  const find = (k) => bonesOf(root).find((b) => canonBone(b.name) === k);
+  const L = find('Larm') || find('Lupleg'), R = find('Rarm') || find('Rupleg');
+  if (!L || !R) return null;
+  const a = L.getWorldPosition(new THREE.Vector3()), b = R.getWorldPosition(new THREE.Vector3());
+  const lr = a.sub(b);
+  // facing = (left - right) x up
+  return Math.atan2(-lr.z, lr.x);
+}
+
+// inPlace: drop the hips' drift across the ground (the game moves the character).
+export function retargetClip(srcRoot, clip, dstRoot, { pairs = null, fps = 30, name = null, inPlace = false } = {}) {
   const srcBones = bonesOf(srcRoot), dstBones = bonesOf(dstRoot);
   pairs = pairs || autoMap(dstBones, srcBones);
   if (!pairs.size) throw new Error('No matching bones between the two skeletons.');
+  // Face the source the same way as the target (a mocap file facing -Z would
+  // otherwise play its moves mirrored front to back).
+  const ys = facingYaw(srcRoot), yd = facingYaw(dstRoot);
+  const savedYaw = srcRoot.rotation.y;
+  if (ys !== null && yd !== null) srcRoot.rotation.y += yd - ys;
 
   // Remember rest transforms so nothing is left posed afterwards.
   const saved = srcBones.map((b) => [b, b.position.clone(), b.quaternion.clone(), b.scale.clone()]);
@@ -127,6 +145,7 @@ export function retargetClip(srcRoot, clip, dstRoot, { pairs = null, fps = 30, n
   const times = new Float32Array(frames);
   const qValues = new Map(dstBones.map((b) => [b, new Float32Array(frames * 4)]));
   const pValues = dHips ? new Float32Array(frames * 3) : null;
+  const pWorld = dHips ? [] : null;
   const order = dstBones;   // traverse order: parents before children
   const worldNow = new Map();
   const tmp = new THREE.Quaternion(), tw = new THREE.Quaternion(), local = new THREE.Quaternion(), pw = new THREE.Quaternion();
@@ -154,14 +173,24 @@ export function retargetClip(srcRoot, clip, dstRoot, { pairs = null, fps = 30, n
       const arr = qValues.get(b);
       arr[f * 4] = local.x; arr[f * 4 + 1] = local.y; arr[f * 4 + 2] = local.z; arr[f * 4 + 3] = local.w;
     }
-    if (pValues) {
-      sHips.getWorldPosition(v).sub(sHipRest).multiplyScalar(hipScale).add(dHipRest).applyMatrix4(dHipParentInv);
-      pValues[f * 3] = v.x; pValues[f * 3 + 1] = v.y; pValues[f * 3 + 2] = v.z;
+    if (pValues) pWorld.push(sHips.getWorldPosition(new THREE.Vector3()).sub(sHipRest).multiplyScalar(hipScale));
+  }
+  if (pValues) {
+    if (inPlace && pWorld.length > 1) {
+      // keep the sway, drop the drift
+      const last = pWorld[pWorld.length - 1], first = pWorld[0];
+      const dx = last.x - first.x, dz = last.z - first.z;
+      pWorld.forEach((w, i) => { const k = i / (pWorld.length - 1); w.x -= dx * k; w.z -= dz * k; });
     }
+    pWorld.forEach((w, f) => {
+      v.copy(w).add(dHipRest).applyMatrix4(dHipParentInv);
+      pValues[f * 3] = v.x; pValues[f * 3 + 1] = v.y; pValues[f * 3 + 2] = v.z;
+    });
   }
   action.stop();
   mixer.uncacheRoot(srcRoot);
   for (const [b, p, q, s] of saved) { b.position.copy(p); b.quaternion.copy(q); b.scale.copy(s); }
+  srcRoot.rotation.y = savedYaw;
   srcRoot.updateMatrixWorld(true);
 
   const tracks = [];

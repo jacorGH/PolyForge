@@ -52,6 +52,16 @@ pre#manifest-out { font-size: 10px; background: #fff; border: 2px solid var(--in
 #slot-edit { flex-wrap: wrap; }
 #slot-edit input[type=text] { width: 110px; }
 #slot-edit input[type=color] { width: 40px; height: 30px; border: 2px solid var(--ink); border-radius: 7px; padding: 0; background: #fff; }
+#weightbar { position: absolute; right: calc(8px + var(--sr)); top: calc(8px + var(--st)); display: flex; gap: 6px; align-items: center;
+  background: var(--paper); border: 2px solid var(--ink); border-radius: 10px; padding: 4px 6px; font-size: 12px; font-weight: 800; }
+section h4 { margin: 14px 0 4px; font-size: 13px; letter-spacing: 0.04em; text-transform: uppercase; }
+#sources .src { display: block; border: 2px solid var(--ink); border-radius: 10px; padding: 8px 10px; margin: 6px 0; background: #fff; }
+#sources .src b { font-size: 14px; }
+#sources .src .lic { display: inline-block; margin: 4px 6px 0 0; padding: 1px 6px; border-radius: 6px; font-size: 11px; font-weight: 800; background: #dff3d8; }
+#sources .src .lic.no { background: #ffd9d2; }
+#sources .src .lic.fit { background: #e3ecff; }
+#sources .src p { margin: 4px 0; font-size: 12.5px; }
+#sources .src a { font-weight: 900; color: var(--ink); }
 #rigbar { position: absolute; left: 50%; bottom: calc(10px + var(--sb)); transform: translateX(-50%); display: flex; gap: 6px; align-items: center; white-space: nowrap;
   background: var(--paper); border: 2px solid var(--ink); border-radius: 10px; padding: 4px 6px; font-size: 12px; font-weight: 800; }
 .mlabel { position: absolute; pointer-events: none; font-size: 10px; font-weight: 900; color: #fff; text-shadow: 0 1px 2px #000, 0 0 3px #000; white-space: nowrap; }

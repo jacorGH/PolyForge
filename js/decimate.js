@@ -18,7 +18,11 @@ const MANIFOLD = 0, BORDER = 1, SEAM = 2, LOCKED = 3;
 // refers to the original vertices (drop unused ones with compactVertices), and
 // tris[i] is the original triangle that output triangle i came from (to keep
 // material groups).
-export async function simplifyMesh(P, index, targetTris, { onProgress = null, flipDot = 0.25, borderWeight = 12, maxPasses = 60 } = {}) {
+// wedgeKey: optional number per vertex (a hash of its UV, skin, colour…).
+// Corners at the same spot with the same key are merged first, so a model whose
+// triangles each carry their own copies of their corners (flat-shaded or
+// unmerged exports) still reduces. Leave it out to keep every vertex as given.
+export async function simplifyMesh(P, index, targetTris, { onProgress = null, flipDot = 0.25, borderWeight = 12, maxPasses = 80, wedgeKey = null } = {}) {
   const V = (P.length / 3) | 0;
   let I = Uint32Array.from(index);
   let T = (I.length / 3) | 0;
@@ -34,6 +38,25 @@ export async function simplifyMesh(P, index, targetTris, { onProgress = null, fl
   for (let i = 0; i < V; i++) for (let k = 0; k < 3; k++) X[i * 3 + k] = (P[i * 3 + k] - lo[k]) / ext;
 
   const canon = weldPositions(P, V);
+  if (wedgeKey) {
+    // Same spot + same key = one corner.
+    const first = new Map();
+    const to = new Uint32Array(V);
+    for (let v = 0; v < V; v++) {
+      const k = canon[v] * 4294967296 + (wedgeKey[v] >>> 0);
+      const f = first.get(k);
+      if (f === undefined) { first.set(k, v); to[v] = v; } else to[v] = f;
+    }
+    for (let i = 0; i < I.length; i++) I[i] = to[I[i]];
+    // drop triangles that closed up
+    let w = 0;
+    for (let t = 0; t < T; t++) {
+      const a = I[t * 3], b = I[t * 3 + 1], c = I[t * 3 + 2];
+      if (canon[a] === canon[b] || canon[b] === canon[c] || canon[a] === canon[c]) continue;
+      I[w * 3] = a; I[w * 3 + 1] = b; I[w * 3 + 2] = c; src[w] = src[t]; w++;
+    }
+    I = I.slice(0, w * 3); src = src.slice(0, w); T = w;
+  }
 
   const Q = new Float64Array(V * 10);
   const kind = new Uint8Array(V);

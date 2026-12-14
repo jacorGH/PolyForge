@@ -307,10 +307,12 @@ export function initRig(ctx) {
       const fit = AR.fitSkeleton(T.joints, T.roles, { tm: T.tm, ground: T.ground }, model);
       const segs = AR.boneSegments(fit.joints, T.roles, model);
       const weld = weldPositions(W.P, W.P.length / 3);
-      const { skinIndex, skinWeight } = await AR.skinWeights(W.vox, W.P, W.I, segs, {
+      const { skinIndex, skinWeight, cut } = await AR.skinWeights(W.vox, W.P, W.I, segs, {
         weld, bias: AR.defaultBias(T.roles), roots: AR.limbRoots(T.roles), ends: AR.endBones(T.roles),
+        parents: T.joints.map((j) => j.parent),
         onProgress: (f) => ctx.toast(`Skinning… ${Math.round(f * 100)}%`, 3),
       });
+      const cutSet = new Set(cut);
       // Bones, in the model's own space.
       const fromRig = qy(-W.theta);
       const worldM = fit.joints.map((j) => new THREE.Matrix4().compose(
@@ -326,9 +328,17 @@ export function initRig(ctx) {
       });
       // Meshes become skinned meshes (their own transforms baked in).
       const made = [];
+      let triBase = 0;
       W.meshes.forEach((m, k) => {
         const g = m.geometry.clone();
         g.applyMatrix4(W.rel[k]);
+        // Remove triangles that joined parts far apart in the skeleton (a fist
+        // modelled touching the hip): they would stretch into slivers.
+        const nT = g.index ? g.index.count / 3 : g.attributes.position.count / 3;
+        const mine = [];
+        for (let t = 0; t < nT; t++) if (cutSet.has(triBase + t)) mine.push(t);
+        triBase += nT;
+        if (mine.length) dropTriangles(g, new Set(mine));
         const n = g.attributes.position.count, o = W.offs[k];
         g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndex.slice(o * 4, (o + n) * 4), 4));
         g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeight.slice(o * 4, (o + n) * 4), 4));
@@ -358,7 +368,7 @@ export function initRig(ctx) {
       controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE;
       hideLabels();
       ctx.afterRig();
-      ctx.toast(`Rigged with ${bones.length} bones. Now pick its animations.`, 3);
+      ctx.toast(`Rigged with ${bones.length} bones${cut.length ? `; cut ${cut.length} triangles where parts touched (a hand on a hip…)` : ''}. Now pick its animations.`, 4);
       renderPanel();
       ctx.openPicker(T.name, { root: T.root, clips: T.clips });
     } catch (err) {
@@ -366,6 +376,30 @@ export function initRig(ctx) {
       ctx.toast(`Rigging failed: ${err.message || err}`, 5);
     } finally {
       $('b-rigit').disabled = false;
+    }
+  }
+
+  // Take triangles out of a geometry, keeping its material groups right.
+  function dropTriangles(g, drop) {
+    const n = g.index ? g.index.count / 3 : g.attributes.position.count / 3;
+    const src = g.index ? g.index.array : null;
+    const out = [];
+    const groups = g.groups.length ? g.groups.map((x) => ({ ...x })) : null;
+    const removedBefore = new Int32Array(n + 1);
+    for (let t = 0; t < n; t++) {
+      removedBefore[t + 1] = removedBefore[t] + (drop.has(t) ? 1 : 0);
+      if (drop.has(t)) continue;
+      for (let c = 0; c < 3; c++) out.push(src ? src[t * 3 + c] : t * 3 + c);
+    }
+    const V = g.attributes.position.count;
+    g.setIndex(new THREE.BufferAttribute(V > 65535 ? new Uint32Array(out) : new Uint16Array(out), 1));
+    if (groups) {
+      g.clearGroups();
+      for (const gr of groups) {
+        const t0 = Math.floor(gr.start / 3), t1 = Math.min(n, Math.floor((gr.start + gr.count) / 3));
+        const s0 = t0 - removedBefore[t0], cnt = (t1 - t0) - (removedBefore[t1] - removedBefore[t0]);
+        if (cnt > 0) g.addGroup(s0 * 3, cnt * 3, gr.materialIndex);
+      }
     }
   }
 
@@ -512,6 +546,6 @@ export function initRig(ctx) {
   renderPanel();
   return {
     attach, tick, onModel, onGeometryChanged, renderPanel, canCopyDirect, copyClip, withTemplateRest,
-    get placing() { return R.markers; }, get info() { return R.info; }, get template() { return R.tpl; }, state: R,
+    get placing() { return R.markers; }, stopPlacing: () => setMarkerMode(false), get info() { return R.info; }, get template() { return R.tpl; }, state: R,
   };
 }

@@ -35,7 +35,7 @@ jobs:
           cp /tmp/pkgs/three/build/three.module.js "$V/three/"
           cp /tmp/pkgs/three/LICENSE "$V/three/LICENSE.txt"
           for f in \
-            loaders/GLTFLoader.js loaders/FBXLoader.js loaders/OBJLoader.js \
+            loaders/GLTFLoader.js loaders/FBXLoader.js loaders/OBJLoader.js loaders/BVHLoader.js \
             exporters/GLTFExporter.js \
             utils/BufferGeometryUtils.js utils/SkeletonUtils.js utils/TextureUtils.js \
             curves/NURBSCurve.js curves/NURBSUtils.js \

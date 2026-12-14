@@ -446,7 +446,12 @@ export function limbRoots(roles) {
 // roots: bones that start a limb (upper arms, thighs).
 // Returns { skinIndex: Uint16Array(V*4), skinWeight: Float32Array(V*4) }.
 // ends: bones measured along the surface too (head and limbs, see endBones).
-export async function skinWeights(vox, P, index, segs, { weld = null, power = 4, smooth = 2, onProgress = null, bias = null, roots = null, ends = null } = {}) {
+// parents: bone -> parent bone. With it, triangles that join parts far apart in
+// the skeleton (a fist modelled touching the hip) are found: weights aren't
+// smoothed across them, and they come back in `cut` so the caller can remove
+// them (otherwise they stretch into slivers when the arm moves).
+// Returns { skinIndex, skinWeight, cut: [triangle numbers] }.
+export async function skinWeights(vox, P, index, segs, { weld = null, power = 4, smooth = 2, onProgress = null, bias = null, roots = null, ends = null, parents = null, farLinks = 5 } = {}) {
   const V = (P.length / 3) | 0;
   const { nx, ny, nz, sy, sz, N, solid, cell } = vox;
   const rep = weld || Uint32Array.from({ length: V }, (_, i) => i);
@@ -604,6 +609,36 @@ export async function skinWeights(vox, P, index, segs, { weld = null, power = 4,
     }
     W[v] = m;
   }
+  // Joins between parts far apart in the skeleton (hand and hip): no smoothing
+  // across them, and the triangles that make them are reported for cutting.
+  const cut = [];
+  const hops = parents ? boneHops(parents) : null;
+  // A spot follows one part of the body: no mixing a hand with a hip.
+  const prune = () => {
+    if (!hops) return;
+    for (const r of reps) {
+      const m = W[r];
+      if (!m || m.size < 2) continue;
+      let top = -1, tw = -1;
+      for (const [b, w] of m) if (w > tw) { tw = w; top = b; }
+      for (const b of [...m.keys()]) if (b !== top && hops(b, top) >= farLinks) m.delete(b);
+    }
+  };
+  prune();
+  if (parents) {
+    const domOf = (v) => { let b = -1, bw = -1; for (const [k, w] of W[rep[v]]) if (w > bw) { bw = w; b = k; } return b; };
+    const far = (a, b) => a >= 0 && b >= 0 && a !== b && hops(a, b) >= farLinks;
+    const blocked = new Set();
+    for (let t = 0, n = 0; t < index.length; t += 3, n++) {
+      const a = index[t], b = index[t + 1], c = index[t + 2];
+      const da = domOf(a), db = domOf(b), dc = domOf(c);
+      if (far(da, db) || far(db, dc) || far(da, dc)) {
+        cut.push(n);
+        for (const [x, y] of [[a, b], [b, c], [a, c]]) { const rx = rep[x], ry = rep[y]; blocked.add(rx * V + ry); blocked.add(ry * V + rx); }
+      }
+    }
+    if (blocked.size) for (const [r, ns] of graph) graph.set(r, ns.filter(([w]) => !blocked.has(r * V + w)));
+  }
   // Soften over the mesh edges.
   for (let it = 0; it < smooth; it++) {
     const next = new Map();
@@ -618,6 +653,7 @@ export async function skinWeights(vox, P, index, segs, { weld = null, power = 4,
     }
     for (const [r, m] of next) W[r] = m;
   }
+  prune();
   const skinIndex = new Uint16Array(V * 4), skinWeight = new Float32Array(V * 4);
   for (let v = 0; v < V; v++) {
     const m = W[rep[v]] || new Map();
@@ -626,7 +662,21 @@ export async function skinWeights(vox, P, index, segs, { weld = null, power = 4,
     top.forEach(([b, w], k) => { skinIndex[v * 4 + k] = b; skinWeight[v * 4 + k] = w / s; });
     if (!top.length) { skinIndex[v * 4] = segs[0] ? segs[0].bone : 0; skinWeight[v * 4] = 1; }
   }
-  return { skinIndex, skinWeight };
+  return { skinIndex, skinWeight, cut };
+}
+// Number of bones between two bones in the skeleton.
+function boneHops(parents) {
+  const chain = (b) => { const out = []; for (let x = b; x >= 0; x = parents[x]) out.push(x); return out; };
+  const memo = new Map();
+  return (a, b) => {
+    const key = a < b ? a * 100000 + b : b * 100000 + a;
+    if (memo.has(key)) return memo.get(key);
+    const ca = chain(a), cb = new Map(chain(b).map((x, i) => [x, i]));
+    let h = 99;
+    for (let i = 0; i < ca.length; i++) if (cb.has(ca[i])) { h = i + cb.get(ca[i]); break; }
+    memo.set(key, h);
+    return h;
+  };
 }
 
 class MinHeap {

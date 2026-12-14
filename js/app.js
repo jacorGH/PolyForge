@@ -21,6 +21,9 @@ import { buildOBJ, safeName } from './objexport.js';
 import { bonesOf, autoMap, retargetClip } from './retarget.js';
 import { simplifyMesh, compactVertices } from './decimate.js';
 import { initRig } from './rigui.js';
+import { initWeights } from './weightsui.js';
+import { remesh, triangleGrid, bakeColours, surfaceArea } from './remesh.js';
+import { SOURCES } from './sources.js';
 
 const $ = (id) => document.getElementById(id);
 // ------------------------------------------------------------------ game profile
@@ -83,6 +86,7 @@ const S = {
 };
 let preview = null, previewRoot = null, mixer = null, playing = null;
 let rig = null;   // auto-rig panel (set up at the bottom)
+let weights = null;   // fix-weights panel (set up at the bottom)
 
 
 // ------------------------------------------------------------------ loading files
@@ -105,7 +109,18 @@ async function parseFile(file) {
     const root = new OBJLoader().parse(await file.text());
     return { root, clips: [] };
   }
-  throw new Error(`Can't open .${ext} files. Use GLB, glTF, FBX or OBJ.`);
+  if (ext === 'bvh') {
+    // Motion capture: a skeleton and one clip (CMU, Rokoko, Bandai Namco…).
+    const { BVHLoader } = await import('three/addons/loaders/BVHLoader.js');
+    const res = new BVHLoader().parse(await file.text());
+    const root = new THREE.Group();
+    root.name = 'bvh';
+    root.add(res.skeleton.bones[0]);
+    root.updateMatrixWorld(true);
+    res.clip.name = file.name.replace(/\.[^.]+$/, '');
+    return { root, clips: [res.clip] };
+  }
+  throw new Error(`Can't open .${ext} files. Use GLB, glTF, FBX or OBJ (and BVH for animations).`);
 }
 
 $('b-open').onclick = () => $('f-model').click();
@@ -137,12 +152,17 @@ $('f-model').addEventListener('change', async (e) => {
     $('o-kind').value = S.skinned || (sz.y > sz.x * 1.2 && sz.y > sz.z * 1.6) ? 'character' : 'prop';
     // Characters take the profile's height; things with no set height keep their own.
     $('o-height').value = kindOf().height || Math.max(0.05, +sz.y.toFixed(2));
-    for (const id of ['s-look', 's-paint', 's-rig', 's-mats', 's-clips', 's-simp', 's-export']) $(id).classList.remove('off');
+    for (const id of ['s-look', 's-remesh', 's-paint', 's-rig', 's-mats', 's-clips', 's-simp', 's-export']) $(id).classList.remove('off');
+    S.remeshUndo = null;
+    $('b-remesh-undo').disabled = true;
+    $('o-rm-target').value = Math.min(kindOf().tris || 8000, triCount(root));
+    renderRemeshDetail();
     $('b-anim').disabled = !S.skinned;
     $('o-simp').value = Math.min(kindOf().tris || 8000, triCount(root));
     renderSimp();
     rig.onModel();
     renderAll(true);
+    weights.render();
     const tris = triCount(root);
     toast(`Opened ${f.name}: ${tris.toLocaleString()} triangles${tris > 30000 ? '. Start with 3 · Fewer triangles.' : ''}`, tris > 30000 ? 4 : 2);
   } catch (err) {
@@ -166,6 +186,7 @@ function currentDef(raw = false) {
 let previewMeshes = new Map();   // labId -> mesh in the preview
 let previewHeight = 1.85;
 function rebuildPreview(reframe = false) {
+  if (weights && weights.on) weights.exit(true);   // its view is tied to this preview
   if (preview) { scene.remove(preview); preview = null; }
   previewMeshes = new Map();
   PAINT.world.clear();
@@ -518,6 +539,7 @@ function cancelStroke() {
 }
 
 function setPaintMode(on) {
+  if (on && weights && weights.on) weights.exit(true);
   PAINT.on = on;
   if (on) {
     play(null);
@@ -679,7 +701,7 @@ function renderClips() {
 // (copied if it shares the skeleton, retargeted if not).
 function openPicker(label, src) {
   const box = $('retarget');
-  if (!S.root || !S.skinned) { toast('Give the model a skeleton first (5 · Auto-rig).'); return; }
+  if (!S.root || !S.skinned) { toast('Give the model a skeleton first (6 · Auto-rig).'); return; }
   if (!src.clips.length) { toast('That file has no animations.'); return; }
   const direct = rig.canCopyDirect(src.root);
   let pairs = null;
@@ -711,7 +733,7 @@ function openPicker(label, src) {
     for (const c of chosen) {
       try {
         const out = direct ? rig.copyClip(c, { inPlace })
-          : rig.withTemplateRest(() => retargetClip(src.root, c, S.root, { pairs }));
+          : rig.withTemplateRest(() => retargetClip(src.root, c, S.root, { pairs, inPlace }));
         S.clips.push(out);
         S.game.set(out, '');
         n++;
@@ -742,6 +764,54 @@ $('f-anim').addEventListener('change', async (e) => {
 // ------------------------------------------------------------------ fewer triangles
 // Keeps every surviving vertex as it was (UVs, normals, skin weights), so
 // textures stay put and rigged models stay rigged.
+// A number per vertex for "is this the same corner": UV, skin and colour (not
+// normals: flat-shaded exports give each triangle its own normal).
+function wedgeKeys(g) {
+  const V = g.attributes.position.count;
+  const key = new Uint32Array(V);
+  const parts = ['uv', 'skinIndex', 'skinWeight', 'color'].map((n) => g.attributes[n]).filter(Boolean);
+  for (let v = 0; v < V; v++) {
+    let h = 2166136261;
+    for (const a of parts) for (let c = 0; c < a.itemSize; c++) {
+      const x = Math.round(a.getComponent ? a.getComponent(v, c) * 4096 : [a.getX, a.getY, a.getZ, a.getW][c].call(a, v) * 4096);
+      h = Math.imul(h ^ (x & 0xffff), 16777619); h = Math.imul(h ^ (x >>> 16), 16777619);
+    }
+    key[v] = h >>> 0;
+  }
+  // Do corners at one spot disagree about their normal? (Then smooth them after.)
+  let normalsDiffer = false;
+  const n = g.attributes.normal, p = g.attributes.position;
+  if (n) {
+    const seen = new Map();
+    for (let v = 0; v < V && !normalsDiffer; v++) {
+      const k = `${p.getX(v)},${p.getY(v)},${p.getZ(v)},${key[v]}`;
+      const o = seen.get(k);
+      if (o === undefined) seen.set(k, v);
+      else if (n.getX(v) * n.getX(o) + n.getY(v) * n.getY(o) + n.getZ(v) * n.getZ(o) < 0.98) normalsDiffer = true;
+    }
+  }
+  return { key, normalsDiffer };
+}
+// Smooth normals shared by every corner at the same spot.
+function smoothNormals(g) {
+  const p = g.attributes.position, n = g.attributes.normal, ix = g.index;
+  const acc = new Map(), keyOf = (i) => `${p.getX(i)},${p.getY(i)},${p.getZ(i)}`;
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const T = ix ? ix.count / 3 : p.count / 3;
+  for (let t = 0; t < T; t++) {
+    const i0 = ix ? ix.getX(t * 3) : t * 3, i1 = ix ? ix.getX(t * 3 + 1) : t * 3 + 1, i2 = ix ? ix.getX(t * 3 + 2) : t * 3 + 2;
+    a.fromBufferAttribute(p, i0); b.fromBufferAttribute(p, i1); c.fromBufferAttribute(p, i2);
+    const f = b.sub(a).cross(c.sub(a));   // area-weighted
+    for (const i of [i0, i1, i2]) { const k = keyOf(i); const s = acc.get(k) || [0, 0, 0]; s[0] += f.x; s[1] += f.y; s[2] += f.z; acc.set(k, s); }
+  }
+  for (let i = 0; i < p.count; i++) {
+    const s = acc.get(keyOf(i));
+    if (!s) continue;
+    const l = Math.hypot(s[0], s[1], s[2]) || 1;
+    n.setXYZ(i, s[0] / l, s[1] / l, s[2] / l);
+  }
+  n.needsUpdate = true;
+}
 function renderSimp() {
   const box = $('simp-presets');
   box.innerHTML = '';
@@ -774,7 +844,10 @@ $('b-simp').onclick = async () => {
       if (want >= T) continue;
       const P = new Float32Array(V * 3);
       for (let i = 0; i < V; i++) { P[i * 3] = pa.getX(i); P[i * 3 + 1] = pa.getY(i); P[i * 3 + 2] = pa.getZ(i); }
-      const r = await simplifyMesh(P, index, want, { onProgress: (n) => toast(`Reducing… ${n.toLocaleString()} triangles`, 3) });
+      // Corners at the same spot with the same UV, skin and colour count as one,
+      // so models whose triangles carry their own corners still reduce.
+      const { key, normalsDiffer } = wedgeKeys(g);
+      const r = await simplifyMesh(P, index, want, { wedgeKey: key, onProgress: (n) => toast(`Reducing… ${n.toLocaleString()} triangles`, 3) });
       // Material groups: which group each surviving triangle came from.
       const groupOf = new Int32Array(T).fill(0);
       g.groups.forEach((gr, gi) => { for (let t = Math.floor(gr.start / 3); t < Math.min(T, Math.floor((gr.start + gr.count) / 3)); t++) groupOf[t] = gi; });
@@ -805,6 +878,7 @@ $('b-simp').onclick = async () => {
           start += cnt;
         }
       }
+      if (normalsDiffer && ng.attributes.normal) smoothNormals(ng);
       ng.computeBoundingBox(); ng.computeBoundingSphere();
       o.geometry = ng;
       if (o.isSkinnedMesh) { o.boundingBox = null; o.boundingSphere = null; }
@@ -812,7 +886,10 @@ $('b-simp').onclick = async () => {
     resetPaint(true);
     if (rig) rig.onGeometryChanged();
     renderAll();
-    toast(`Now ${triCount(S.root).toLocaleString()} triangles (${((performance.now() - t0) / 1000).toFixed(1)} s)`, 3);
+    const now = triCount(S.root);
+    toast(now > target * 1.25
+      ? `Stopped at ${now.toLocaleString()} triangles: the rest is locked (open edges or many separate pieces). Try 3 · Retopology first.`
+      : `Now ${now.toLocaleString()} triangles (${((performance.now() - t0) / 1000).toFixed(1)} s)`, 4);
   } catch (err) {
     console.error(err);
     toast(`Reducing failed: ${err.message || err}`, 4);
@@ -1033,6 +1110,195 @@ function toast(t, secs = 2) {
 function log(t) { $('log').textContent += `${t}\n`; }
 function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
+// ------------------------------------------------------------------ free animation sources
+function renderSources() {
+  const box = $('sources');
+  box.innerHTML = SOURCES.map((x) => `<div class="src"><b>${esc(x.name)}</b>
+    <p>${esc(x.what)}</p>
+    ${x.licence ? `<span class="lic ${x.store === 'no' ? 'no' : ''}">${esc(x.licence)}${x.store === 'no' ? ' · not for store games' : ''}</span>` : ''}
+    ${x.format ? `<span class="lic fit">${esc(x.format)}</span>` : ''}
+    ${x.fit ? `<span class="lic fit">${x.fit === 'copy' ? 'copies exactly onto a Quaternius rig' : 'retargeted'}</span>` : ''}
+    ${x.tip ? `<p>${esc(x.tip)}</p>` : ''}
+    <p><a href="${esc(x.url)}" target="_blank" rel="noopener">OPEN ↗</a></p></div>`).join('')
+    + '<p class="hint">Download on this phone (zips open in the Files app), then ADD ANIMATIONS. Licences can change: check the page, and add a line to your credits.</p>';
+}
+$('b-sources').onclick = () => { const b = $('sources'); if (b.classList.toggle('hidden') === false && !b.innerHTML) renderSources(); };
+
+// ------------------------------------------------------------------ retopology (voxel remesh)
+function modelHeight() {
+  if (!S.root) return 1;
+  S.root.updateMatrixWorld(true);
+  const b = new THREE.Box3().setFromObject(S.root);
+  return Math.max(1e-3, b.max.y - b.min.y, b.max.x - b.min.x, b.max.z - b.min.z);
+}
+const remeshCell = () => modelHeight() / (40 + +$('o-rm-detail').value * 15);
+function renderRemeshDetail() {
+  if (!S.root) return;
+  const cell = remeshCell();
+  const h = modelHeight();
+  $('o-rm-detail-v').textContent = `${(cell / h * 185).toFixed(1)} cm on a 1.85 m figure`;
+}
+$('o-rm-detail').addEventListener('input', renderRemeshDetail);
+// Everything still (not rigged) in one list, in the model's own space.
+function gatherStatic() {
+  S.root.updateMatrixWorld(true);
+  const inv = S.root.matrixWorld.clone().invert();
+  const parts = [];
+  S.root.traverse((o) => { if (o.isMesh && !o.isSkinnedMesh && !o.userData.isOutline && o.geometry.attributes.position) parts.push(o); });
+  let nv = 0, nt = 0;
+  for (const m of parts) { nv += m.geometry.attributes.position.count; nt += m.geometry.index ? m.geometry.index.count / 3 : m.geometry.attributes.position.count / 3; }
+  const P = new Float32Array(nv * 3), I = new Uint32Array(nt * 3), triMesh = new Uint16Array(nt), triLocal = new Uint32Array(nt);
+  const v = new THREE.Vector3();
+  let vo = 0, to = 0;
+  parts.forEach((m, k) => {
+    const g = m.geometry, pa = g.attributes.position, rel = inv.clone().multiply(m.matrixWorld);
+    for (let i = 0; i < pa.count; i++) { v.fromBufferAttribute(pa, i).applyMatrix4(rel); P[(vo + i) * 3] = v.x; P[(vo + i) * 3 + 1] = v.y; P[(vo + i) * 3 + 2] = v.z; }
+    const n = g.index ? g.index.count / 3 : pa.count / 3;
+    for (let t = 0; t < n; t++) {
+      for (let c = 0; c < 3; c++) I[(to + t) * 3 + c] = vo + (g.index ? g.index.getX(t * 3 + c) : t * 3 + c);
+      triMesh[to + t] = k; triLocal[to + t] = t;
+    }
+    vo += pa.count; to += n;
+  });
+  return { parts, P, I, triMesh, triLocal };
+}
+// The colour of a spot on the original: texture (if any) times material colour.
+async function colourSampler(src) {
+  const texCache = new Map();
+  const pixelsOf = (tex) => {
+    if (texCache.has(tex)) return texCache.get(tex);
+    let out = null;
+    const img = tex && tex.image;
+    const w = img && (img.naturalWidth || img.width), h = img && (img.naturalHeight || img.height);
+    if (w && h) {
+      const s = Math.min(1, 2048 / Math.max(w, h));
+      const c = document.createElement('canvas');
+      c.width = Math.round(w * s); c.height = Math.round(h * s);
+      const g = c.getContext('2d', { willReadFrequently: true });
+      g.drawImage(img, 0, 0, c.width, c.height);
+      out = { data: g.getImageData(0, 0, c.width, c.height).data, w: c.width, h: c.height, flipY: tex.flipY !== false };
+    }
+    texCache.set(tex, out);
+    return out;
+  };
+  // per part: material per triangle, UVs, base colour (sRGB 0-255)
+  const info = src.parts.map((m) => {
+    const g = m.geometry, mats = Array.isArray(m.material) ? m.material : [m.material];
+    const matOf = (t) => { if (!g.groups.length) return mats[0]; for (const gr of g.groups) if (t * 3 >= gr.start && t * 3 < gr.start + gr.count) return mats[gr.materialIndex] || mats[0]; return mats[0]; };
+    return { g, matOf, uv: g.attributes.uv, ix: g.index };
+  });
+  const base = new Map();
+  const baseOf = (m) => { if (!base.has(m)) { const c = m && m.color ? m.color.getHexString() : 'cccccc'; base.set(m, [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16))); } return base.get(m); };
+  let coloured = false;
+  for (const m of src.parts) for (const mm of (Array.isArray(m.material) ? m.material : [m.material])) if (mm && (mm.map || (mm.color && mm.color.getHex() !== 0xffffff))) coloured = true;
+  const sample = (t, u, v, w, out) => {
+    const it = info[src.triMesh[t]], lt = src.triLocal[t];
+    const m = it.matOf(lt), bc = baseOf(m);
+    let r = bc[0], gch = bc[1], b = bc[2];
+    if (m && m.map && it.uv) {
+      const px = pixelsOf(m.map);
+      if (px) {
+        const ia = it.ix ? it.ix.getX(lt * 3) : lt * 3, ib = it.ix ? it.ix.getX(lt * 3 + 1) : lt * 3 + 1, ic = it.ix ? it.ix.getX(lt * 3 + 2) : lt * 3 + 2;
+        let tu = u * it.uv.getX(ia) + v * it.uv.getX(ib) + w * it.uv.getX(ic);
+        let tv = u * it.uv.getY(ia) + v * it.uv.getY(ib) + w * it.uv.getY(ic);
+        tu -= Math.floor(tu); tv -= Math.floor(tv);
+        const x = Math.min(px.w - 1, Math.floor(tu * px.w)), y = Math.min(px.h - 1, Math.floor((px.flipY ? 1 - tv : tv) * px.h));
+        const o = (y * px.w + x) * 4;
+        r = (r * px.data[o]) / 255; gch = (gch * px.data[o + 1]) / 255; b = (b * px.data[o + 2]) / 255;
+      }
+    }
+    out[0] = r; out[1] = gch; out[2] = b;
+  };
+  return { sample, coloured };
+}
+$('b-remesh').onclick = async () => {
+  if (!S.root) return;
+  if (S.skinned) { toast('Remesh before rigging: this model already has a skeleton.', 4); return; }
+  if (PAINT.on) setPaintMode(false);
+  if (rig && rig.stopPlacing) rig.stopPlacing();
+  play(null);
+  $('b-remesh').disabled = true;
+  const t0 = performance.now();
+  try {
+    const src = gatherStatic();
+    if (!src.parts.length) throw new Error('Nothing to remesh.');
+    const cell = remeshCell();
+    const target = Math.max(200, +$('o-rm-target').value || 8000);
+    const r = await remesh(src.P, src.I, { cell, onProgress: (m) => toast(m, 3) });
+    toast(`Cutting ${(r.index.length / 3).toLocaleString()} triangles to ${target.toLocaleString()}…`, 3);
+    let P = r.P, I = r.index;
+    if (I.length / 3 > target) {
+      const red = await simplifyMesh(P, I, target, { wedgeKey: new Uint32Array(P.length / 3), onProgress: (n) => toast(`Reducing… ${n.toLocaleString()} triangles`, 3) });
+      const { index: ix, keep } = compactVertices(red.index, P.length / 3);
+      const P2 = new Float32Array(keep.length * 3);
+      keep.forEach((o, i) => { P2[i * 3] = P[o * 3]; P2[i * 3 + 1] = P[o * 3 + 1]; P2[i * 3 + 2] = P[o * 3 + 2]; });
+      P = P2; I = ix;
+    }
+    const geo = new THREE.BufferGeometry();
+    let material;
+    const { sample, coloured } = await colourSampler(src);
+    if ($('o-rm-bake').checked && coloured) {
+      const G = triangleGrid(src.P, src.I, cell);
+      const size = +$('o-rm-tex').value || 1024;
+      const bk = await bakeColours(P, I, G, sample, { size, onProgress: (f) => toast(`Baking colours… ${Math.round(f * 100)}%`, 3) });
+      geo.setAttribute('position', new THREE.BufferAttribute(bk.positions, 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(bk.uv, 2));
+      geo.setIndex(new THREE.BufferAttribute(bk.index, 1));
+      geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(bk.positions.length), 3));
+      smoothNormals(geo);
+      const canvas2 = document.createElement('canvas');
+      canvas2.width = canvas2.height = bk.size;
+      canvas2.getContext('2d').putImageData(new ImageData(bk.pixels, bk.size, bk.size), 0, 0);
+      const map = new THREE.CanvasTexture(canvas2);
+      map.flipY = false;
+      map.colorSpace = THREE.SRGBColorSpace;
+      map.userData.mimeType = 'image/jpeg';
+      material = new THREE.MeshStandardMaterial({ map, roughness: 1, metalness: 0, name: 'remeshed' });
+    } else {
+      geo.setAttribute('position', new THREE.BufferAttribute(P, 3));
+      geo.setIndex(new THREE.BufferAttribute(I, 1));
+      geo.computeVertexNormals();
+      const first = src.parts[0].material;
+      const m0 = Array.isArray(first) ? first[0] : first;
+      material = new THREE.MeshStandardMaterial({ color: m0 && m0.color ? m0.color.clone() : 0xdddddd, roughness: 1, metalness: 0, name: 'remeshed' });
+    }
+    geo.computeBoundingBox(); geo.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.name = 'body';
+    // Swap in the new surface (keep the old one for UNDO REMESH).
+    // (a second remesh still undoes back to the very first surface)
+    const old = S.remeshUndo && S.remeshUndo.mesh.parent ? S.remeshUndo.old : src.parts.map((m) => [m, m.parent]);
+    for (const m of src.parts) m.parent.remove(m);
+    S.remeshUndo = { old, mesh };
+    S.root.add(mesh);
+    tagMeshes(S.root);
+    resetPaint(true);
+    if (rig) rig.onGeometryChanged();
+    $('b-remesh-undo').disabled = false;
+    renderAll();
+    toast(`Remeshed: ${(geo.index.count / 3).toLocaleString()} triangles in ${((performance.now() - t0) / 1000).toFixed(1)} s`, 4);
+  } catch (err) {
+    console.error(err);
+    toast(`Remesh failed: ${err.message || err}`, 5);
+  } finally {
+    $('b-remesh').disabled = false;
+  }
+};
+$('b-remesh-undo').onclick = () => {
+  if (!S.remeshUndo || !S.root) return;
+  if (S.skinned) { toast('The model has a skeleton now; open the file again to go back.', 4); return; }
+  const { old, mesh } = S.remeshUndo;
+  if (mesh.parent) mesh.parent.remove(mesh);
+  for (const [m, parent] of old) parent.add(m);
+  S.remeshUndo = null;
+  $('b-remesh-undo').disabled = true;
+  tagMeshes(S.root);
+  resetPaint(true);
+  if (rig) rig.onGeometryChanged();
+  renderAll();
+  toast('Back to the original surface');
+};
+
 // ------------------------------------------------------------------ game profiles panel
 function renderProfiles() {
   const sel = $('o-profile');
@@ -1102,16 +1368,27 @@ rig = initRig({
   $, S, camera, controls, canvas, parseFile, toast, play,
   previewRoot: () => previewRoot,
   renderAll: () => renderAll(),
-  stopPaint: () => { if (PAINT.on) setPaintMode(false); },
+  stopPaint: () => { if (PAINT.on) setPaintMode(false); if (weights && weights.on) weights.exit(true); },
   openPicker,
   afterRig: () => {
+    S.remeshUndo = null;
+    $('b-remesh-undo').disabled = true;
     S.skinned = true;
     tagMeshes(S.root);
     resetPaint(true);
     $('o-kind').value = 'character';
     $('b-anim').disabled = false;
     renderAll(true);
+    weights.render();
   },
+});
+weights = initWeights({
+  $, S, camera, controls, canvas, toast, play,
+  previewMeshes: () => previewMeshes,
+  previewRoot: () => previewRoot,
+  previewHeight: () => previewHeight,
+  renderAll: () => renderAll(),
+  stopModes: () => { if (PAINT.on) setPaintMode(false); if (rig && rig.placing) rig.stopPlacing(); },
 });
 useProfile(P.id, { quiet: true });
 

@@ -19,6 +19,7 @@
     <div id="hud"><span id="stat">Open a model to start.</span></div>
     <div id="playbar" class="hidden"><button id="pb-stop">■</button><span id="pb-name"></span></div>
     <div id="paintbar" class="hidden"><span id="pbar-sw" class="sw"></span><span id="pbar-t"></span><button id="pbar-undo" class="sm">UNDO</button><button id="pbar-done" class="sm primary">DONE</button></div>
+    <div id="weightbar" class="hidden"><span id="wbar-t"></span><button id="wbar-undo" class="sm">UNDO</button><button id="wbar-done" class="sm primary">DONE</button></div>
     <div id="rigbar" class="hidden"><span>Drag the dots onto the joints</span><button id="rb-cancel" class="sm">CANCEL</button><button id="rb-rig" class="sm primary">RIG IT</button></div>
   </div>
 
@@ -36,7 +37,7 @@
       <div class="row"><button id="b-open" class="primary">OPEN MODEL</button></div>
       <p class="hint">GLB, glTF (single file), FBX or OBJ: a Meshy download works as it is, texture included. Nothing is uploaded; it all happens on this phone.</p>
       <input id="f-model" type="file" accept=".glb,.gltf,.fbx,.obj" hidden>
-      <input id="f-anim" type="file" accept=".glb,.gltf,.fbx" hidden>
+      <input id="f-anim" type="file" accept=".glb,.gltf,.fbx,.bvh" hidden>
       <input id="f-tpl" type="file" accept=".glb,.gltf,.fbx" hidden>
     </section>
 
@@ -60,16 +61,26 @@
       <p class="hint" id="classes-hint">Which classes use this character (none = all).</p>
     </section>
 
+    <section id="s-remesh" class="off">
+      <h3>3 · Retopology</h3>
+      <p class="hint">Rebuilds the whole surface as one clean, even, watertight mesh (like Blender's Voxel Remesh): overlapping parts join, small holes close, hidden insides go. Then it cuts it to the triangle count below and bakes the original colours into a new texture. Good for messy AI models and ones that won't reduce. Do it first: before painting and rigging. Parts thinner than the detail size can melt away, so use more detail for antennas and fingers, and keep hands off the body.</p>
+      <label class="row">Detail <input id="o-rm-detail" type="range" min="3" max="14" value="7"> <span id="o-rm-detail-v"></span></label>
+      <label class="row">Then keep <input id="o-rm-target" type="number" min="200" max="200000" step="100" value="8000"> triangles</label>
+      <label class="row"><input id="o-rm-bake" type="checkbox" checked> Keep the colours (bake a new texture)</label>
+      <label class="row">Texture <select id="o-rm-tex"><option value="1024" selected>1024</option><option value="2048">2048 (sharper, slower)</option></select></label>
+      <div class="row"><button id="b-remesh" class="primary">REMESH</button><button id="b-remesh-undo" disabled>UNDO REMESH</button></div>
+    </section>
+
     <section id="s-simp" class="off">
-      <h3>3 · Fewer triangles</h3>
-      <p class="hint" id="simp-hint">AI models come out with 100k+ triangles; a phone game wants a few thousand. The buttons use this profile's targets. Do this first: before painting and rigging.</p>
+      <h3>4 · Fewer triangles</h3>
+      <p class="hint" id="simp-hint">AI models come out with 100k+ triangles; a phone game wants a few thousand. The buttons use this profile's targets. Keeps the original texture as it is. Do this before painting and rigging. (A remesh already does this step.)</p>
       <div class="row chips" id="simp-presets"></div>
       <label class="row">Keep <input id="o-simp" type="number" min="100" max="500000" step="100" value="8000"> triangles</label>
       <button id="b-simp" class="primary">REDUCE</button>
     </section>
 
     <section id="s-paint" class="off">
-      <h3>4 · Paint parts</h3>
+      <h3>5 · Paint parts</h3>
       <div class="row">
         <button id="b-paint" class="primary">START PAINTING</button>
         <button id="b-undo" disabled>UNDO</button>
@@ -88,7 +99,7 @@
     </section>
 
     <section id="s-rig" class="off">
-      <h3>5 · Auto-rig</h3>
+      <h3>6 · Auto-rig</h3>
       <p class="hint">Gives a character with no skeleton the skeleton of a rigged file, so that file's animations play on it. Use the <b>Quaternius Universal Animation Library</b> GLB (any of its packs: they share one skeleton).</p>
       <div class="row"><button id="b-tpl">CHOOSE RIG FILE</button></div>
       <p class="hint" id="rig-tpl"></p>
@@ -100,28 +111,43 @@
       <label class="row"><input id="o-mirror" type="checkbox" checked> Mirror left and right</label>
       <p class="hint">The view turns to face the model. Check each dot sits in the middle of its joint (neck, hips, shoulders, elbows, wrists, knees), drag any that don't, then RIG IT. Two fingers zoom and move the view.</p>
       <p class="hint" id="rig-state"></p>
+      <h4>Fix weights</h4>
+      <div class="row">
+        <button id="b-weights" disabled>FIX WEIGHTS</button>
+        <button id="w-undo" disabled>UNDO</button>
+        <button id="w-soften" disabled>SOFTEN EDGES</button>
+      </div>
+      <p class="hint">If some skin follows the wrong bone (a pouch flies off with a hand, a pad stretches), pick the bone it should follow and paint over it. <b>Red</b> follows the chosen bone fully, <b>blue</b> not at all. <b>Pick bone</b>: tap the model to choose the bone that spot follows. One finger paints, two fingers turn. Check with ▶ in Animations.</p>
+      <div id="w-more" class="hidden">
+        <div id="w-tools" class="row chips"></div>
+        <label class="row" id="w-r-brush">Brush size <input id="w-brush" type="range" min="1" max="30" value="5"> <span id="w-brush-v">5%</span></label>
+        <label class="row" id="w-r-edge">Stop at bends over <input id="w-edge" type="range" min="5" max="90" value="30"> <span id="w-edge-v">30°</span></label>
+        <div id="w-bones" class="row chips"></div>
+      </div>
     </section>
 
     <section id="s-clips" class="off">
-      <h3>6 · Animations</h3>
+      <h3>7 · Animations</h3>
       <div class="row">
         <button id="b-anim" disabled>ADD ANIMATIONS</button>
         <button id="b-tplclips" disabled>ADD FROM RIG</button>
       </div>
+      <div class="row"><button id="b-sources">FREE ANIMATIONS…</button></div>
+      <div id="sources" class="list hidden"></div>
       <label class="row"><input id="o-inplace" type="checkbox" checked> Keep in place (the game moves the character)</label>
-      <p class="hint">Tap ▶ to preview. Give each clip the profile's name for it (idle, run…); exported clips take that name. Clips without one keep their own name. Files with a different skeleton (Mixamo…) are retargeted.</p>
+      <p class="hint">ADD ANIMATIONS opens GLB, FBX or BVH files. Tap ▶ to preview. Give each clip the profile's name for it (idle, run…); exported clips take that name. Clips without one keep their own name. Files with a different skeleton (Mixamo, mocap…) are retargeted.</p>
       <div id="retarget" class="hint"></div>
       <div id="clips" class="list"></div>
     </section>
 
     <section id="s-mats" class="off">
-      <h3>7 · Colour roles</h3>
+      <h3>8 · Colour roles</h3>
       <p class="hint"><b>Team</b> parts are the ones a game can recolour per team or player (their material names start with team_). <b>Glow</b> parts are bright and unlit (visors, energy; glow_). The rest is shaded normally.</p>
       <div id="mats" class="list"></div>
     </section>
 
     <section id="s-export" class="off">
-      <h3>8 · Export</h3>
+      <h3>9 · Export</h3>
       <label class="row">File name <input id="o-name" type="text" value="trooper" maxlength="40"></label>
       <label class="row">Texture size <select id="o-texsize">
         <option value="512">512 (smallest)</option>
